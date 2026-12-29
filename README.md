@@ -38,7 +38,7 @@ Requires macOS 14 or newer and Xcode with Swift 6.2 or newer:
 ./build_app.sh
 ```
 
-This runs the tests, signs the app bundle with a stable local designated requirement, and writes the app bundle and ZIP archive to the repository’s `outputs` directory.
+This runs the tests, signs the app bundle with a stable local designated requirement, and writes the app bundle and ZIP archive to the repository’s `outputs` directory. It also installs the verified app at `/Applications/Codex Narrator.app`, replacing the previous installed copy so the existing login LaunchAgent starts the latest build. After installation succeeds, it stops any running Codex Narrator copy for the current user and opens the installed app in the background so the latest build runs immediately. The script requires write access to `/Applications`.
 
 ## Siri and the macOS system voice (version 1.2)
 
