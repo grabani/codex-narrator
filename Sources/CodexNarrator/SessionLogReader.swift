@@ -11,6 +11,10 @@ struct NarrationEvent: Sendable, Equatable {
     let phase: NarrationPhase
     let text: String
     let sourceFile: URL
+    let chatTitle: String
+
+    var chatID: String { NarrationChat.id(for: sourceFile) }
+    var identity: String { "\(chatID):\(id)" }
 }
 
 struct SessionScanResult: Sendable {
@@ -18,6 +22,7 @@ struct SessionScanResult: Sendable {
     let watchedFileCount: Int
     let changedFileCount: Int
     let errorMessage: String?
+    var chats: [NarrationChat] = []
 }
 
 @MainActor
@@ -28,13 +33,16 @@ final class SessionLogReader {
     private var offsets: [URL: UInt64] = [:]
     private var partialLines: [URL: Data] = [:]
     private var hasBaselined = false
+    private let titleCache: ChatTitleCache
 
-    init(fileManager: FileManager = .default, sessionsDirectory: URL? = nil) {
+    init(fileManager: FileManager = .default, sessionsDirectory: URL? = nil, titleIndexURL: URL? = nil) {
         self.fileManager = fileManager
         self.sessionsDirectory = sessionsDirectory
             ?? fileManager.homeDirectoryForCurrentUser
                 .appendingPathComponent(".codex", isDirectory: true)
                 .appendingPathComponent("sessions", isDirectory: true)
+        titleCache = ChatTitleCache(indexURL: titleIndexURL
+            ?? self.sessionsDirectory.deletingLastPathComponent().appendingPathComponent("session_index.jsonl"))
     }
 
     func rebaseline() -> SessionScanResult {
@@ -62,12 +70,24 @@ final class SessionLogReader {
             )
         }
 
+        titleCache.refresh()
+        let chats = files.map { file in
+            let id = NarrationChat.id(for: file)
+            return NarrationChat(
+                id: id, title: titleCache.title(for: id),
+                updatedAt: (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            )
+        }.sorted {
+            if $0.updatedAt == $1.updatedAt { return $0.id < $1.id }
+            return $0.updatedAt > $1.updatedAt
+        }
+
         guard hasBaselined else {
             for file in files { offsets[file] = fileSize(file) }
             hasBaselined = true
             return SessionScanResult(
                 events: [], watchedFileCount: files.count, changedFileCount: 0,
-                errorMessage: nil
+                errorMessage: nil, chats: chats
             )
         }
 
@@ -95,7 +115,7 @@ final class SessionLogReader {
         }
 
         events.sort {
-            if $0.timestamp == $1.timestamp { return $0.id < $1.id }
+            if $0.timestamp == $1.timestamp { return $0.identity < $1.identity }
             return $0.timestamp < $1.timestamp
         }
 
@@ -103,7 +123,8 @@ final class SessionLogReader {
             events: events,
             watchedFileCount: files.count,
             changedFileCount: changedFiles,
-            errorMessage: scanErrors.isEmpty ? nil : scanErrors.joined(separator: "; ")
+            errorMessage: scanErrors.isEmpty ? nil : scanErrors.joined(separator: "; "),
+            chats: chats
         )
     }
 
@@ -141,7 +162,7 @@ final class SessionLogReader {
             let line = buffer[..<newlineIndex]
             buffer.removeSubrange(...newlineIndex)
             guard !line.isEmpty else { continue }
-            if let event = Self.parseEvent(Data(line), sourceFile: file) {
+            if let event = Self.parseEvent(Data(line), sourceFile: file, chatTitle: titleCache.title(for: NarrationChat.id(for: file))) {
                 events.append(event)
             }
         }
@@ -149,7 +170,7 @@ final class SessionLogReader {
         return events
     }
 
-    nonisolated static func parseEvent(_ data: Data, sourceFile: URL) -> NarrationEvent? {
+    nonisolated static func parseEvent(_ data: Data, sourceFile: URL, chatTitle: String? = nil) -> NarrationEvent? {
         guard let object = try? JSONSerialization.jsonObject(with: data),
               let record = object as? [String: Any],
               record["type"] as? String == "response_item",
@@ -175,7 +196,8 @@ final class SessionLogReader {
             timestamp: record["timestamp"] as? String ?? "",
             phase: phase,
             text: text,
-            sourceFile: sourceFile
+            sourceFile: sourceFile,
+            chatTitle: chatTitle ?? NarrationChat.fallbackTitle(for: NarrationChat.id(for: sourceFile))
         )
     }
 }

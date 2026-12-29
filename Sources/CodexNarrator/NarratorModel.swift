@@ -18,12 +18,39 @@ final class NarratorModel: ObservableObject {
     }
 
     @Published var speakCommentary: Bool {
-        didSet { UserDefaults.standard.set(speakCommentary, forKey: Keys.speakCommentary) }
+        didSet { UserDefaults.standard.set(speakCommentary, forKey: Keys.speakCommentary); stopSpeaking() }
     }
 
     @Published var speakFinalAnswers: Bool {
-        didSet { UserDefaults.standard.set(speakFinalAnswers, forKey: Keys.speakFinalAnswers) }
+        didSet { UserDefaults.standard.set(speakFinalAnswers, forKey: Keys.speakFinalAnswers); stopSpeaking() }
     }
+
+    @Published var commentaryStyle: NarrationStyle {
+        didSet { UserDefaults.standard.set(commentaryStyle.rawValue, forKey: "commentaryStyle"); stopSpeaking() }
+    }
+    @Published var finalAnswerStyle: NarrationStyle {
+        didSet { UserDefaults.standard.set(finalAnswerStyle.rawValue, forKey: "finalAnswerStyle"); stopSpeaking() }
+    }
+    @Published var fallbackToOriginal: Bool {
+        didSet { UserDefaults.standard.set(fallbackToOriginal, forKey: "fallbackToOriginal") }
+    }
+    @Published private(set) var isSimplifying = false
+    @Published private(set) var simplificationError: String?
+    @Published private(set) var recentMessages: [RecentNarrationMessage] = []
+    /// Empty means follow the latest active chat automatically.
+    @Published var selectedChatID: String {
+        didSet {
+            UserDefaults.standard.set(selectedChatID, forKey: Keys.selectedChat)
+            focus.select(selectedChatID)
+            stopSpeaking()
+            updateFollowedChat()
+        }
+    }
+    @Published private(set) var availableChats: [NarrationChat] = []
+    @Published private(set) var followedChatTitle: String?
+    let chatGPT = ChatGPTConnection()
+    private let pipeline = NarrationPipeline()
+    private var connectionChanges: AnyCancellable?
 
     @Published var selectedVoiceIdentifier: String {
         didSet { UserDefaults.standard.set(selectedVoiceIdentifier, forKey: Keys.voiceIdentifier) }
@@ -47,6 +74,7 @@ final class NarratorModel: ObservableObject {
     private var spokenEventIDs = Set<String>()
     private var lastChangedFileCount = 0
     private var lastScanDate: Date?
+    private var focus = NarrationFocus()
 
     private enum Keys {
         static let monitoring = "monitoringEnabled"
@@ -54,9 +82,15 @@ final class NarratorModel: ObservableObject {
         static let speakFinalAnswers = "speakFinalAnswers"
         static let voiceIdentifier = "voiceIdentifier"
         static let speechRate = "speechRate"
+        static let selectedChat = "selectedNarrationChatID"
     }
 
     init() {
+        selectedChatID = UserDefaults.standard.string(forKey: Keys.selectedChat) ?? ""
+        commentaryStyle = NarrationStyle(rawValue: UserDefaults.standard.string(forKey: "commentaryStyle") ?? "") ?? .original
+        finalAnswerStyle = NarrationStyle(rawValue: UserDefaults.standard.string(forKey: "finalAnswerStyle") ?? "") ?? .original
+        fallbackToOriginal = UserDefaults.standard.object(forKey: "fallbackToOriginal") == nil
+            ? true : UserDefaults.standard.bool(forKey: "fallbackToOriginal")
         let voices = VoiceCatalog.availableVoices()
         availableVoices = voices
 
@@ -77,6 +111,7 @@ final class NarratorModel: ObservableObject {
         isMonitoring = UserDefaults.standard.object(forKey: Keys.monitoring) == nil
             ? true
             : UserDefaults.standard.bool(forKey: Keys.monitoring)
+        focus.select(selectedChatID)
 
         speechController.onSpeakingChanged = { [weak self] speaking in
             self?.isSpeaking = speaking
@@ -84,6 +119,23 @@ final class NarratorModel: ObservableObject {
         speechController.onError = { [weak self] error in
             self?.lastSpeechError = error
         }
+
+        chatGPT.onConfigurationChange = { [weak self] in self?.connectionDidChange() }
+        pipeline.rewrite = { [weak self] text in
+            guard let self else { throw CancellationError() }
+            return try await self.chatGPT.simplify(text)
+        }
+        pipeline.speak = { [weak self] text in
+            guard let self else { return }
+            self.lastSpoken = text
+            self.speechController.speak(text, voiceIdentifier: self.selectedVoiceIdentifier, rate: Float(self.speechRate))
+        }
+        pipeline.onError = { [weak self] message in self?.simplificationError = message }
+        pipeline.onBusyChanged = { [weak self] busy in self?.isSimplifying = busy }
+        connectionChanges = chatGPT.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        chatGPT.restoreModels()
 
         if isMonitoring {
             rebaseline()
@@ -99,9 +151,24 @@ final class NarratorModel: ObservableObject {
         String(format: "%.1fx", speechRate / Double(AVSpeechUtteranceDefaultSpeechRate))
     }
 
+    var chatChoices: [NarrationChat] {
+        var chats = Array(availableChats.prefix(50))
+        if !selectedChatID.isEmpty, !chats.contains(where: { $0.id == selectedChatID }) {
+            chats.append(availableChats.first(where: { $0.id == selectedChatID })
+                ?? NarrationChat(id: selectedChatID, title: NarrationChat.fallbackTitle(for: selectedChatID), updatedAt: .distantPast))
+        }
+        return chats
+    }
+
+    private func updateFollowedChat() {
+        followedChatTitle = focus.activeChatID.map { id in
+            availableChats.first(where: { $0.id == id })?.title ?? NarrationChat.fallbackTitle(for: id)
+        }
+    }
+
     var menuBarSymbol: String {
         if !isMonitoring { return "speaker.slash.fill" }
-        if lastError != nil || lastSpeechError != nil { return "exclamationmark.triangle.fill" }
+        if lastError != nil || lastSpeechError != nil || simplificationError != nil || chatGPT.errorMessage != nil { return "exclamationmark.triangle.fill" }
         if isSpeaking { return "waveform.circle.fill" }
         return "speaker.wave.2.circle.fill"
     }
@@ -110,13 +177,14 @@ final class NarratorModel: ObservableObject {
         if !isMonitoring { return "Narration paused" }
         if let lastError { return lastError }
         if let lastSpeechError { return lastSpeechError }
+        if isSimplifying { return "Simplifying with ChatGPT" }
         if isSpeaking { return "Speaking" }
         if watchedSessionCount == 0 { return "Waiting for Codex sessions" }
         return "Listening to \(watchedSessionCount) Codex task log\(watchedSessionCount == 1 ? "" : "s")"
     }
 
     var statusColor: Color {
-        if lastError != nil || lastSpeechError != nil { return .orange }
+        if lastError != nil || lastSpeechError != nil || simplificationError != nil || chatGPT.errorMessage != nil { return .orange }
         if !isMonitoring { return .secondary }
         return .green
     }
@@ -130,10 +198,34 @@ final class NarratorModel: ObservableObject {
     }
 
     func stopSpeaking() {
+        pipeline.cancel()
         speechController.stop()
     }
 
+    func connectionDidChange() {
+        pipeline.cancel(clearCache: true)
+        speechController.stop()
+        simplificationError = nil
+    }
+
+    func replay(_ message: RecentNarrationMessage, style: NarrationStyle) {
+        let title = availableChats.first(where: { $0.id == message.chatID })?.title ?? message.chatTitle
+        enqueue(message.text, chatTitle: title, style: style)
+    }
+
+    func clearNarrationNotice() { simplificationError = nil }
+
+    private func enqueue(_ text: String, chatTitle: String, style: NarrationStyle) {
+        pipeline.enqueue(.init(
+            text: text, style: style,
+            cacheScope: "\(chatGPT.activeID ?? "disconnected"):\(chatGPT.selectedModelID):\(chatGPT.reasoningEffort.rawValue)",
+            fallback: fallbackToOriginal,
+            chatTitle: chatTitle
+        ))
+    }
+
     func rebaseline() {
+        stopSpeaking()
         spokenEventIDs.removeAll()
         apply(sessionReader.rebaseline(), shouldNarrate: false)
     }
@@ -150,9 +242,9 @@ final class NarratorModel: ObservableObject {
         Last error: \(lastError ?? "none")
         Speech error: \(lastSpeechError ?? "none")
         Voice: \(selectedVoiceIdentifier)
-        Last spoken: \(lastSpoken ?? "none")
         Speak commentary: \(speakCommentary)
         Speak final answers: \(speakFinalAnswers)
+        Chat selection: \(selectedChatID.isEmpty ? "latest active chat" : "pinned chat")
         """
 
         NSPasteboard.general.clearContents()
@@ -170,6 +262,7 @@ final class NarratorModel: ObservableObject {
     }
 
     private func stopMonitoring() {
+        stopSpeaking()
         monitoringTask?.cancel()
         monitoringTask = nil
     }
@@ -183,20 +276,29 @@ final class NarratorModel: ObservableObject {
         lastChangedFileCount = result.changedFileCount
         lastError = result.errorMessage
         lastScanDate = Date()
+        availableChats = result.chats
+        focus.baseline(chats: result.chats)
 
-        guard shouldNarrate else { return }
+        guard shouldNarrate else { updateFollowedChat(); return }
 
-        for event in result.events where spokenEventIDs.insert(event.id).inserted {
-            guard isEnabled(event.phase) else { continue }
-            let speechText = SpeechTextCleaner.clean(event.text)
-            guard !speechText.isEmpty else { continue }
+        let newEvents = result.events.filter { spokenEventIDs.insert($0.identity).inserted }
+        let previousChatID = focus.activeChatID
+        let focusedEvents = focus.updates(from: newEvents)
+        if previousChatID != focus.activeChatID { stopSpeaking() }
+        updateFollowedChat()
 
-            lastSpoken = speechText
-            speechController.speak(
-                speechText,
-                voiceIdentifier: selectedVoiceIdentifier,
-                rate: Float(speechRate)
+        for event in newEvents {
+            let recent = RecentNarrationMessage(
+                id: event.identity, phase: event.phase, text: event.text,
+                chatID: event.chatID, chatTitle: event.chatTitle
             )
+            recentMessages.insert(recent, at: 0)
+            if recentMessages.count > 20 { recentMessages.removeLast() }
+        }
+
+        for event in focusedEvents {
+            guard isEnabled(event.phase) else { continue }
+            enqueue(event.text, chatTitle: event.chatTitle, style: event.phase == .commentary ? commentaryStyle : finalAnswerStyle)
         }
 
         if spokenEventIDs.count > 4_000 {

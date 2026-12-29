@@ -1,0 +1,28 @@
+name: macOS build and tests
+on:
+  push:
+    branches: [main, 'codex/**']
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select newest installed Xcode
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re
+          apps = list(pathlib.Path('/Applications').glob('Xcode*.app'))
+          def version(app):
+              return tuple(map(int, re.findall(r'\d+', app.name)))
+          chosen = max(apps, key=version)
+          with open(os.environ['GITHUB_ENV'], 'a') as f:
+              f.write(f'DEVELOPER_DIR={chosen}/Contents/Developer\n')
+          PY
+      - run: swift --version
+      - run: swift test
+      - run: swift build -c release
