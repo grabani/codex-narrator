@@ -22,7 +22,7 @@ struct ChatGPTSettingsView: View {
             }
 
             if connection.activeProfile?.canUsePlan == true {
-                Text("Using ChatGPT plan for simplified narration")
+                Text("Using ChatGPT plan for Simplified and Summary")
                     .font(.caption).foregroundStyle(.secondary)
                 Picker("Model", selection: $connection.selectedModelID) {
                     Text(connection.models.isEmpty ? "No models loaded" : "Choose a model").tag("")
@@ -87,7 +87,7 @@ struct ChatGPTSettingsView: View {
                     .disabled(connection.isBusy || connection.isRefreshing)
             }
 
-            Text("Simplified narration sends the selected message to OpenAI and uses your shared plan allowance. Original narration and speech stay on your Mac.")
+            Text("Simplified and Summary send the selected message to OpenAI and use your shared plan allowance. Original narration and speech stay on your Mac.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }

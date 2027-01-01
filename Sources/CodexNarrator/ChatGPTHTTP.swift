@@ -104,22 +104,26 @@ struct ChatGPTInferenceService: Sendable {
         }
     }
 
-    static func rewriteBody(_ text: String, model: String, effort: NarrationEffort) throws -> Data {
+    static func rewriteBody(_ text: String, style: NarrationStyle, model: String, effort: NarrationEffort) throws -> Data {
+        guard let instructions = style.rewriteInstructions else {
+            throw ChatGPTError.message("Original narration does not need an AI rewrite.")
+        }
         var body: [String: Any] = [
-            "model": model, "instructions": NarrationSimplifier.instructions,
+            "model": model, "instructions": instructions,
             "input": [["role": "user", "content": text]], "store": false, "stream": true
         ]
         if effort != .automatic { body["reasoning"] = ["effort": effort.rawValue] }
         return try JSONSerialization.data(withJSONObject: body)
     }
 
-    func simplify(_ text: String, model: String, effort: NarrationEffort, token: String) async throws -> String {
+    func rewrite(_ text: String, style: NarrationStyle, model: String, effort: NarrationEffort, token: String) async throws -> String {
+        guard style != .original else { return text }
         var request = URLRequest(url: URL(string: "\(ChatGPTHTTP.resource)/responses")!)
         request.httpMethod = "POST"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        request.httpBody = try Self.rewriteBody(text, model: model, effort: effort)
+        request.httpBody = try Self.rewriteBody(text, style: style, model: model, effort: effort)
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse else { throw ChatGPTError.unavailable }
         if !(200..<300).contains(http.statusCode) {

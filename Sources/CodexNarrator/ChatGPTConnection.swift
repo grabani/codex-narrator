@@ -41,7 +41,7 @@ final class ChatGPTConnection: ObservableObject {
     }
 
     var activeProfile: ChatGPTProfile? { profiles.first { $0.id == activeID } }
-    var canSimplify: Bool {
+    var canRewrite: Bool {
         activeProfile?.canUsePlan == true && !selectedModelID.isEmpty && !requestsPaused
             && models.contains { $0.id == selectedModelID }
     }
@@ -169,12 +169,13 @@ final class ChatGPTConnection: ObservableObject {
         }
     }
 
-    func simplify(_ text: String) async throws -> String {
-        guard !isSigningIn else { throw ChatGPTError.message("Finish ChatGPT sign-in before simplifying messages.") }
+    func rewrite(_ text: String, style: NarrationStyle) async throws -> String {
+        guard style != .original else { return text }
+        guard !isSigningIn else { throw ChatGPTError.message("Finish ChatGPT sign-in before rewriting messages.") }
         guard !requestsPaused else { throw ChatGPTError.message(errorMessage ?? "AI requests are paused. Select Resume AI requests.") }
         guard let id = activeID, activeProfile?.canUsePlan == true else { throw ChatGPTError.permission }
         guard text.utf8.count <= 200_000 else {
-            throw ChatGPTError.message("This message is too long for simplified narration. Use Read original for the complete text.")
+            throw ChatGPTError.message("This message is too long for AI narration. Use Read original for the complete text.")
         }
         let model = selectedModelID
         let effort = reasoningEffort
@@ -186,7 +187,7 @@ final class ChatGPTConnection: ObservableObject {
             let token = try await accessToken()
             try Task.checkCancellation()
             guard generation == revision, activeID == id else { throw CancellationError() }
-            let result = try await inference.simplify(text, model: model, effort: effort, token: token)
+            let result = try await inference.rewrite(text, style: style, model: model, effort: effort, token: token)
             try Task.checkCancellation()
             guard generation == revision, activeID == id else { throw CancellationError() }
             return result

@@ -24,7 +24,7 @@ final class NarrationPipeline {
         var chatTitle: String = ""
     }
 
-    var rewrite: ((String) async throws -> String)?
+    var rewrite: ((String, NarrationStyle) async throws -> String)?
     var speak: ((String) -> Void)?
     var onError: ((String) -> Void)?
     var onBusyChanged: ((Bool) -> Void)?
@@ -62,14 +62,14 @@ final class NarrationPipeline {
             while !self.pending.isEmpty, !Task.isCancelled, currentGeneration == self.generation {
                 let request = self.pending.removeFirst()
                 var output = request.text
-                if request.style == .simplified {
+                if request.style != .original {
                     self.onBusyChanged?(true)
                     let key = Self.cacheKey(request)
                     do {
                         if let existing = self.cache[key] { output = existing }
                         else {
                             guard let rewrite = self.rewrite else { throw ChatGPTError.permission }
-                            output = try await rewrite(request.text)
+                            output = try await rewrite(request.text, request.style)
                             try Task.checkCancellation()
                             guard currentGeneration == self.generation else { return }
                             guard !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ChatGPTError.incomplete }
@@ -78,7 +78,7 @@ final class NarrationPipeline {
                     } catch {
                         guard !Task.isCancelled, currentGeneration == self.generation else { return }
                         let description = (error as? ChatGPTError)?.localizedDescription
-                            ?? "ChatGPT could not simplify this message. Check your internet connection."
+                            ?? "ChatGPT could not prepare this narration. Check your internet connection."
                         self.onError?(description + (request.fallback ? " Reading the original message." : " Message skipped; original fallback is disabled."))
                         if !request.fallback { self.onBusyChanged?(false); continue }
                         output = request.text
@@ -100,7 +100,8 @@ final class NarrationPipeline {
 
     private static func cacheKey(_ request: Request) -> String {
         OAuthSecurity.base64URL(Data(SHA256.hash(data: Data(
-            (request.cacheScope + "\u{0}" + NarrationSimplifier.instructions + "\u{0}" + request.text).utf8
+            (request.cacheScope + "\u{0}" + request.style.rawValue + "\u{0}"
+                + (request.style.rewriteInstructions ?? "") + "\u{0}" + request.text).utf8
         ))))
     }
 

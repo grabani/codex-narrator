@@ -78,14 +78,15 @@ struct ChatNarrationTests {
         #expect(replay.title.hasPrefix("Title b — Final: "))
     }
 
-    @Test @MainActor func titlesAreSpokenOnCacheHitsWithoutSendingOrInvalidatingThem() async throws {
+    @Test(arguments: [NarrationStyle.simplified, .summary])
+    @MainActor func titlesAreSpokenOnCacheHitsWithoutSendingOrInvalidatingThem(style: NarrationStyle) async throws {
         let pipeline = NarrationPipeline()
         var rewritten: [String] = []
         var spoken: [String] = []
-        pipeline.rewrite = { text in rewritten.append(text); return "Plain words." }
+        pipeline.rewrite = { text, _ in rewritten.append(text); return "Plain words." }
         pipeline.speak = { spoken.append($0) }
         for title in ["First chat", "Second chat", "Renamed chat"] {
-            pipeline.enqueue(.init(text: "Same message", style: .simplified, cacheScope: "model", fallback: true, chatTitle: title))
+            pipeline.enqueue(.init(text: "Same message", style: style, cacheScope: "model", fallback: true, chatTitle: title))
         }
         pipeline.enqueue(.init(text: "Original words.", style: .original, cacheScope: "model", fallback: true, chatTitle: "**Original chat**"))
         try await waitUntil { spoken.count == 4 }
@@ -96,18 +97,19 @@ struct ChatNarrationTests {
         ])
     }
 
-    @Test @MainActor func fallbackRetainsTitleAndChangingChatsDiscardsLateRewrite() async throws {
+    @Test(arguments: [NarrationStyle.simplified, .summary])
+    @MainActor func fallbackRetainsTitleAndChangingChatsDiscardsLateRewrite(style: NarrationStyle) async throws {
         let pipeline = NarrationPipeline()
         var spoken: [String] = []
         pipeline.speak = { spoken.append($0) }
-        pipeline.rewrite = { _ in throw ChatGPTError.usageLimit }
-        pipeline.enqueue(.init(text: "Fallback words.", style: .simplified, cacheScope: "m", fallback: true, chatTitle: "Fallback chat"))
+        pipeline.rewrite = { _, _ in throw ChatGPTError.usageLimit }
+        pipeline.enqueue(.init(text: "Fallback words.", style: style, cacheScope: "m", fallback: true, chatTitle: "Fallback chat"))
         try await waitUntil { spoken.count == 1 }
         #expect(spoken == ["Chat: Fallback chat. Fallback words."])
 
         var release: CheckedContinuation<String, Never>?
-        pipeline.rewrite = { _ in await withCheckedContinuation { release = $0 } }
-        pipeline.enqueue(.init(text: "Old message", style: .simplified, cacheScope: "m", fallback: true, chatTitle: "Old chat"))
+        pipeline.rewrite = { _, _ in await withCheckedContinuation { release = $0 } }
+        pipeline.enqueue(.init(text: "Old message", style: style, cacheScope: "m", fallback: true, chatTitle: "Old chat"))
         try await waitUntil { release != nil }
         pipeline.cancel()
         pipeline.enqueue(.init(text: "New message", style: .original, cacheScope: "m", fallback: true, chatTitle: "New chat"))

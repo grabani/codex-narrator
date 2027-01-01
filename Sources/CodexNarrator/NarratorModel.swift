@@ -34,8 +34,8 @@ final class NarratorModel: ObservableObject {
     @Published var fallbackToOriginal: Bool {
         didSet { UserDefaults.standard.set(fallbackToOriginal, forKey: "fallbackToOriginal") }
     }
-    @Published private(set) var isSimplifying = false
-    @Published private(set) var simplificationError: String?
+    @Published private(set) var isRewriting = false
+    @Published private(set) var rewriteError: String?
     @Published private(set) var recentMessages: [RecentNarrationMessage] = []
     /// Empty means follow the latest active chat automatically.
     @Published var selectedChatID: String {
@@ -121,17 +121,17 @@ final class NarratorModel: ObservableObject {
         }
 
         chatGPT.onConfigurationChange = { [weak self] in self?.connectionDidChange() }
-        pipeline.rewrite = { [weak self] text in
+        pipeline.rewrite = { [weak self] text, style in
             guard let self else { throw CancellationError() }
-            return try await self.chatGPT.simplify(text)
+            return try await self.chatGPT.rewrite(text, style: style)
         }
         pipeline.speak = { [weak self] text in
             guard let self else { return }
             self.lastSpoken = text
             self.speechController.speak(text, voiceIdentifier: self.selectedVoiceIdentifier, rate: Float(self.speechRate))
         }
-        pipeline.onError = { [weak self] message in self?.simplificationError = message }
-        pipeline.onBusyChanged = { [weak self] busy in self?.isSimplifying = busy }
+        pipeline.onError = { [weak self] message in self?.rewriteError = message }
+        pipeline.onBusyChanged = { [weak self] busy in self?.isRewriting = busy }
         connectionChanges = chatGPT.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
@@ -168,7 +168,7 @@ final class NarratorModel: ObservableObject {
 
     var menuBarSymbol: String {
         if !isMonitoring { return "speaker.slash.fill" }
-        if lastError != nil || lastSpeechError != nil || simplificationError != nil || chatGPT.errorMessage != nil { return "exclamationmark.triangle.fill" }
+        if lastError != nil || lastSpeechError != nil || rewriteError != nil || chatGPT.errorMessage != nil { return "exclamationmark.triangle.fill" }
         if isSpeaking { return "waveform.circle.fill" }
         return "speaker.wave.2.circle.fill"
     }
@@ -177,14 +177,14 @@ final class NarratorModel: ObservableObject {
         if !isMonitoring { return "Narration paused" }
         if let lastError { return lastError }
         if let lastSpeechError { return lastSpeechError }
-        if isSimplifying { return "Simplifying with ChatGPT" }
+        if isRewriting { return "Preparing narration with ChatGPT" }
         if isSpeaking { return "Speaking" }
         if watchedSessionCount == 0 { return "Waiting for Codex sessions" }
         return "Listening to \(watchedSessionCount) Codex task log\(watchedSessionCount == 1 ? "" : "s")"
     }
 
     var statusColor: Color {
-        if lastError != nil || lastSpeechError != nil || simplificationError != nil || chatGPT.errorMessage != nil { return .orange }
+        if lastError != nil || lastSpeechError != nil || rewriteError != nil || chatGPT.errorMessage != nil { return .orange }
         if !isMonitoring { return .secondary }
         return .green
     }
@@ -205,7 +205,7 @@ final class NarratorModel: ObservableObject {
     func connectionDidChange() {
         pipeline.cancel(clearCache: true)
         speechController.stop()
-        simplificationError = nil
+        rewriteError = nil
     }
 
     func replay(_ message: RecentNarrationMessage, style: NarrationStyle) {
@@ -213,7 +213,7 @@ final class NarratorModel: ObservableObject {
         enqueue(message.text, chatTitle: title, style: style)
     }
 
-    func clearNarrationNotice() { simplificationError = nil }
+    func clearNarrationNotice() { rewriteError = nil }
 
     private func enqueue(_ text: String, chatTitle: String, style: NarrationStyle) {
         pipeline.enqueue(.init(

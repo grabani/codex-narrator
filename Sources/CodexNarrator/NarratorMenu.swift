@@ -68,9 +68,9 @@ struct NarratorMenu: View {
                 Divider()
 
                 ChatGPTSettingsView(connection: narrator.chatGPT, beforeConnectionChange: narrator.connectionDidChange)
-                Toggle("Read original if simplification fails", isOn: $narrator.fallbackToOriginal)
+                Toggle("Read original if AI narration fails", isOn: $narrator.fallbackToOriginal)
                     .font(.caption)
-                if let notice = narrator.simplificationError {
+                if let notice = narrator.rewriteError {
                     Text(notice).font(.caption).foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                     Button("Dismiss notice") { narrator.clearNarrationNotice() }
@@ -116,7 +116,7 @@ struct NarratorMenu: View {
                     Button("Stop") {
                         narrator.stopSpeaking()
                     }
-                    .disabled(!narrator.isSpeaking && !narrator.isSimplifying)
+                    .disabled(!narrator.isSpeaking && !narrator.isRewriting)
                     Spacer()
                 }
 
@@ -126,7 +126,9 @@ struct NarratorMenu: View {
                             Menu(message.title) {
                                 Button("Read original") { narrator.replay(message, style: .original) }
                                 Button("Read simplified") { narrator.replay(message, style: .simplified) }
-                                    .disabled(!narrator.chatGPT.canSimplify)
+                                    .disabled(!narrator.chatGPT.canRewrite)
+                                Button("Read summary") { narrator.replay(message, style: .summary) }
+                                    .disabled(!narrator.chatGPT.canRewrite)
                             }
                         }
                     }

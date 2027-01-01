@@ -3,9 +3,45 @@ import Testing
 @testable import CodexNarrator
 
 struct SimplifiedNarrationTests {
+    @Test(arguments: [NarrationStyle.simplified, .summary])
+    func rewriteRequestUsesOriginalTextAndStylePrompt(style: NarrationStyle) throws {
+        let text = "I fixed the retry loop. All 12 tests passed. Deployment is still pending."
+        let data = try ChatGPTInferenceService.rewriteBody(text, style: style, model: "sample", effort: .low)
+        let body = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let input = try #require(body["input"] as? [[String: String]])
+        #expect(input == [["role": "user", "content": text]])
+        #expect(body["instructions"] as? String == (style == .summary
+            ? NarrationSummarizer.instructions : NarrationSimplifier.instructions))
+        #expect(NarrationSummarizer.instructions != NarrationSimplifier.instructions)
+        #expect(body["store"] as? Bool == false)
+        #expect(body["stream"] as? Bool == true)
+        #expect(body["model"] as? String == "sample")
+    }
+
+    @Test @MainActor func summaryIsOneDirectRewriteWithSeparateStyleCache() async throws {
+        let pipeline = NarrationPipeline()
+        var inputs: [String] = []
+        var styles: [NarrationStyle] = []
+        var spoken: [String] = []
+        pipeline.rewrite = { text, style in
+            inputs.append(text)
+            styles.append(style)
+            return style == .summary ? "Short plain summary." : "Detailed plain explanation."
+        }
+        pipeline.speak = { spoken.append($0) }
+        for style in [NarrationStyle.summary, .simplified, .summary, .simplified, .original] {
+            pipeline.enqueue(.init(text: "Original source.", style: style, cacheScope: "account:model", fallback: false))
+        }
+        try await waitUntil { spoken.count == 5 }
+        #expect(inputs == ["Original source.", "Original source."])
+        #expect(styles == [.summary, .simplified])
+        #expect(spoken == ["Short plain summary.", "Detailed plain explanation.",
+                           "Short plain summary.", "Detailed plain explanation.", "Original source."])
+    }
+
     @Test func reasoningSelectionControlsRequestBody() throws {
         for effort in NarrationEffort.allCases {
-            let data = try ChatGPTInferenceService.rewriteBody("Example", model: "sample", effort: effort)
+            let data = try ChatGPTInferenceService.rewriteBody("Example", style: .simplified, model: "sample", effort: effort)
             let body = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
             if effort == .automatic {
                 #expect(body["reasoning"] == nil)
@@ -95,47 +131,50 @@ struct SimplifiedNarrationTests {
         }
     }
 
-    @Test @MainActor func queuePreservesOrderAndCachesByModel() async throws {
+    @Test(arguments: [NarrationStyle.simplified, .summary])
+    @MainActor func queuePreservesOrderAndCachesByModel(style: NarrationStyle) async throws {
         let pipeline = NarrationPipeline()
         var spoken: [String] = []
         var calls = 0
-        pipeline.rewrite = { text in
+        pipeline.rewrite = { text, _ in
             calls += 1
             try await Task.sleep(for: .milliseconds(5))
             return "Plain \(text)"
         }
         pipeline.speak = { spoken.append($0) }
-        pipeline.enqueue(.init(text: "first", style: .simplified, cacheScope: "account:modelA", fallback: true))
+        pipeline.enqueue(.init(text: "first", style: style, cacheScope: "account:modelA", fallback: true))
         pipeline.enqueue(.init(text: "second", style: .original, cacheScope: "account:modelA", fallback: true))
-        pipeline.enqueue(.init(text: "first", style: .simplified, cacheScope: "account:modelA", fallback: true))
-        pipeline.enqueue(.init(text: "first", style: .simplified, cacheScope: "account:modelB", fallback: true))
+        pipeline.enqueue(.init(text: "first", style: style, cacheScope: "account:modelA", fallback: true))
+        pipeline.enqueue(.init(text: "first", style: style, cacheScope: "account:modelB", fallback: true))
         try await waitUntil { spoken.count == 4 }
         #expect(spoken == ["Plain first", "second", "Plain first", "Plain first"])
         #expect(calls == 2)
     }
 
-    @Test @MainActor func fallbackAndSkipDoNotBlockLaterMessages() async throws {
+    @Test(arguments: [NarrationStyle.simplified, .summary])
+    @MainActor func fallbackAndSkipDoNotBlockLaterMessages(style: NarrationStyle) async throws {
         let pipeline = NarrationPipeline()
         var spoken: [String] = []
         var errors: [String] = []
-        pipeline.rewrite = { _ in throw ChatGPTError.usageLimit }
+        pipeline.rewrite = { _, _ in throw ChatGPTError.usageLimit }
         pipeline.speak = { spoken.append($0) }
         pipeline.onError = { errors.append($0) }
-        pipeline.enqueue(.init(text: "fallback", style: .simplified, cacheScope: "m", fallback: true))
-        pipeline.enqueue(.init(text: "skip", style: .simplified, cacheScope: "m", fallback: false))
+        pipeline.enqueue(.init(text: "fallback", style: style, cacheScope: "m", fallback: true))
+        pipeline.enqueue(.init(text: "skip", style: style, cacheScope: "m", fallback: false))
         pipeline.enqueue(.init(text: "original", style: .original, cacheScope: "m", fallback: false))
         try await waitUntil { spoken.count == 2 }
         #expect(spoken == ["fallback", "original"])
         #expect(errors.count == 2)
     }
 
-    @Test @MainActor func stopDiscardsLateResultAndAllowsNewQueue() async throws {
+    @Test(arguments: [NarrationStyle.simplified, .summary])
+    @MainActor func stopDiscardsLateResultAndAllowsNewQueue(style: NarrationStyle) async throws {
         let pipeline = NarrationPipeline()
         var release: CheckedContinuation<String, Never>?
         var spoken: [String] = []
-        pipeline.rewrite = { _ in await withCheckedContinuation { release = $0 } }
+        pipeline.rewrite = { _, _ in await withCheckedContinuation { release = $0 } }
         pipeline.speak = { spoken.append($0) }
-        pipeline.enqueue(.init(text: "old", style: .simplified, cacheScope: "m", fallback: true))
+        pipeline.enqueue(.init(text: "old", style: style, cacheScope: "m", fallback: true))
         try await waitUntil { release != nil }
         pipeline.cancel()
         pipeline.enqueue(.init(text: "new", style: .original, cacheScope: "m", fallback: true))
@@ -175,13 +214,14 @@ private final class HeaderlessRewriteProtocol: URLProtocol, @unchecked Sendable 
 }
 
 extension SimplifiedNarrationTests {
-    @Test func acceptsCompletedStreamWithoutContentType() async throws {
+    @Test(arguments: [NarrationStyle.simplified, .summary])
+    func acceptsCompletedStreamWithoutContentType(style: NarrationStyle) async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [HeaderlessRewriteProtocol.self]
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
         let service = ChatGPTInferenceService(session: session)
-        let result = try await service.simplify("The tests succeeded.", model: "gpt-6.1-sol",
+        let result = try await service.rewrite("The tests succeeded.", style: style, model: "gpt-6.1-sol",
                                                 effort: .low, token: "fixture")
         #expect(result == "All tests passed.")
     }
